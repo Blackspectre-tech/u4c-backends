@@ -1,115 +1,147 @@
+from decimal import Decimal, InvalidOperation
 import requests
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
-import hmac
-import hashlib
+from django.utils.dateparse import parse_datetime
 
-# Get this from your Linkio dashboard settings
-LINKIO_WEBHOOK_SECRET = getattr(settings, 'LINKIO_WEBHOOK_KEY')
+LINK_API = getattr(settings, "LINKIO_URL", "").rstrip("/")
 
-def verify_linkio_webhook(request):
-    """
-    Verifies that the incoming webhook is genuinely from Linkio by checking 
-    the 'bridge-webhook-secret' header against your configured Webhook Secret.
-    """
-    # Django's request.headers dictionary automatically handles case-insensitivity,
-    # so 'bridge-webhook-secret' will match 'Bridge-Webhook-Secret' or 'BRIDGE-WEBHOOK-SECRET'.
-    incoming_secret = request.headers.get('bridge-webhook-secret')
-    
-    if not incoming_secret:
-        print("Webhook Error: No bridge-webhook-secret header provided")
-        return False
-        
-    # We use hmac.compare_digest instead of `==` for string comparison.
-    # This prevents "timing attacks" where hackers guess tokens based on response times.
-    is_valid = hmac.compare_digest(incoming_secret, LINKIO_WEBHOOK_SECRET)
-    
-    if not is_valid:
-        print("Webhook Error: Secret token mismatch")
-        
-    return is_valid
+KEY_SETTINGS_MAP = {
+    "customers": "BRIDGE_CUSTOMERS_KEY",
+    "quotes": "BRIDGE_QUOTES_KEY",
+    "ramps": "BRIDGE_RAMPS_KEY",
+}
 
 
+def get_bridge_api_key(scope: str) -> str:
+    setting_name = KEY_SETTINGS_MAP.get(scope)
+    if not setting_name:
+        raise ValueError(f"Unknown Bridge API key scope: '{scope}'")
+
+    api_key = getattr(settings, setting_name, None)
+    if not api_key:
+        raise ImproperlyConfigured(f"{setting_name} is missing or empty in settings.")
+    print(api_key)
+    return api_key
 
 
-
-
-# Fetch from settings, fallback to provided keys for development
-# LINK_SK = getattr(settings, 'LINKIO_SECRET_KEY')
-# if not LINK_SK:
-#     raise ImproperlyConfigured("LINKIO_SECRET_KEY is missing or empty in settings.")
-
-def get_link_secret_key():
-    link_sk = getattr(settings, 'LINKIO_SECRET_KEY')
-    if not link_sk:
-        raise ImproperlyConfigured("LINKIO_SECRET_KEY is missing or empty in settings.")
-    return link_sk
-
-
-# LINK_SK = "ngnc_s_lk_83a36b7503b9801d47c8f449d818c3ee2b1787f7122dbb134843c2075b42a292"
-LINK_API = "https://api.linkio.world"
-
-def _get_headers():
+def _get_headers(scope: str) -> dict:
     return {
-        "ngnc-sec-key": get_link_secret_key(),
-        "Content-Type": "application/json"
+        "X-BRIDGE-API-Key": get_bridge_api_key(scope),
+        "X-BRIDGE-API-Version": "2026-10-29-atlas",
+        "Content-Type": "application/json",
     }
 
-def _handle_request(method, url, **kwargs):
+
+def _handle_request(method: str, url: str, scope: str, **kwargs):
     """Helper to handle requests and return (data, status_code) safely."""
     try:
-        response = requests.request(method, url, headers=_get_headers(), **kwargs)
-        return response.json(), response.status_code
+        response = requests.request(
+            method,
+            url,
+            headers=_get_headers(scope),
+            timeout=kwargs.pop("timeout", 30),
+            **kwargs,
+        )
+        try:
+            return response.json(), response.status_code
+        except ValueError:
+            return {"error": response.text or "Invalid JSON response"}, response.status_code
     except requests.exceptions.RequestException as e:
         return {"error": str(e)}, 503
 
+
+def to_decimal(value):
+    if value in (None, ""):
+        return None
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+
+
+def parse_iso(value):
+    if not value:
+        return None
+    return parse_datetime(value)
+
+
+# --- Customers (BRIDGE_CUSTOMERS_KEY) ---
+
+def list_customers(limit=25, page=1):
+    url = f"{LINK_API}/customers/list"
+    return _handle_request("GET", url, scope="customers", params={"limit": limit, "page": page})
+
+
+def get_customer(customer_id):
+    url = f"{LINK_API}/customers/{customer_id}/details"
+    return _handle_request("GET", url, scope="customers")
+
+
+def add_customer(payload):
+    url = f"{LINK_API}/customers/onboard"
+    return _handle_request("POST", url, scope="customers", json=payload)
+
+
+# --- Quotes (BRIDGE_QUOTES_KEY) ---
+
+def get_quote(payload):
+    url = f"{LINK_API}/quotes/generate"
+    return _handle_request("POST", url, scope="quotes", json=payload)
+
+
+def refresh_quote(quote_id):
+    url = f"{LINK_API}/quotes/{quote_id}/refresh"
+    return _handle_request("GET", url, scope="quotes")
+
+
+# --- Ramps, Banks & Methods (BRIDGE_RAMPS_KEY) ---
+
 def get_supported_banks(currency="NGN"):
-    url = f"{LINK_API}/static/v2/payment_banks"
-    return _handle_request("GET", url, params={"currency": currency})
+    url = f"{LINK_API}/payments/banks"
+    return _handle_request("GET", url, scope="ramps", params={"currency": currency})
 
-def get_vendors_list(currency="NGN"):
-    url = f"{LINK_API}/static/v2/payment_vendors"
-    return _handle_request("GET", url, params={"currency": currency})
 
-def get_retail_rates(trx_type):
-    # Handles both 'onramp' and 'offramp' via the trx_type param
-    url = f"{LINK_API}/transactions/v2/retail_rate"
-    return _handle_request("GET", url, params={'trx_type': trx_type})
+def get_payment(payment_id, decode=False):
+    url = f"{LINK_API}/payments/{payment_id}/details"
+    return _handle_request("GET", url, scope="ramps", params={"decode": decode})
+
+
+def list_payments(
+    *,
+    limit=None,
+    page=None,
+    sort=None,
+    sort_by=None,
+    type=None,
+    state=None,
+    customer_id=None,
+    created_after=None,
+    created_before=None,
+    decode=None,
+):
+    url = f"{LINK_API}/payments/list"
+    raw_params = {
+        "limit": limit,
+        "page": page,
+        "sort": sort,
+        "sort_by": sort_by,
+        "type": type,
+        "state": state,
+        "customer_id": customer_id,
+        "created_after": created_after,
+        "created_before": created_before,
+        "decode": decode,
+    }
+    params = {k: v for k, v in raw_params.items() if v is not None}
+    return _handle_request("GET", url, scope="ramps", params=params)
+
 
 def initiate_onramp(payload):
-    url = f"{LINK_API}/transactions/v2/onramp"
-    return _handle_request("POST", url, json=payload)
+    url = f"{LINK_API}/payments/onramp"
+    return _handle_request("POST", url, scope="ramps", json=payload)
+
 
 def initiate_offramp(payload):
-    url = f"{LINK_API}/transactions/v2/offramp"
-    # Ensure type is set to bank as per your original code
-    payload['type'] = payload.get('type', 'bank')
-    payload['chargeFeeOnRequest'] = payload.get('chargeFeeOnRequest', True)
-    return _handle_request("POST", url, json=payload)
-
-# Fetch full transaction details (Onramp or Offramp)
-def fetch_transaction(trx_ref):
-    url = f"{LINK_API}/transactions/v2/fetch_transaction"
-    return _handle_request("GET", url, params={'transaction_reference': trx_ref})
-
-# Fetch the specific payout settlement status (Offramp only)
-def get_payout_status(trx_ref):
-    url = f"{LINK_API}/transactions/v2/direct_ramp/payout/status"
-    return _handle_request("GET", url, params={'trx_reference': trx_ref})
-
-
-def verify_account_number(account_number, bank_code):
-    # verify user account number
-    url = f"{LINK_API}/accounts/v2/verify_account_number"
-    return _handle_request("GET", url, params={'account_number': account_number, 'bank_code': bank_code})
-
-
-def get_deposit_wallets():
-    url = f"{LINK_API}/static/v2/payment_wallets"
-    return _handle_request("GET", url,)
-
-
-
-# data, status = get_deposit_wallets()
-
-# print(f"data: {data}")
+    url = f"{LINK_API}/payments/offramp"
+    return _handle_request("POST", url, scope="ramps", json=payload)

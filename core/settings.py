@@ -161,6 +161,7 @@ if DEBUG:
     STATICFILES_DIRS = [
         os.path.join(BASE_DIR, 'static'),
     ]
+    LINKIO_URL = config("LINKIOSANDBOX")
 else:
     STATIC_ROOT = BASE_DIR / 'static'
     STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
@@ -185,6 +186,7 @@ else:
             },
         },
     }
+    LINKIO_URL = config("LINKIO_LIVE")
 
 # DEFAULT_FILE_STORAGE = 'cloudinary_storage.storage.MediaCloudinaryStorage'
 
@@ -300,7 +302,6 @@ SIMPLE_JWT = {
 
 FREE_TX_LIMIT = 10
 
-LINKIO_SECRET_KEY = config("LINKIO_SECRET_KEY")
-LINKIO_WEBHOOK_KEY = config("LINKIO_WEBHOOK_KEY")
-# LINKIO_SECRET_KEY = None
-# LINKIO_WEBHOOK_KEY = None
+BRIDGE_CUSTOMERS_KEY = config("BRIDGE_CUSTOMERS_KEY")   # customers:read, customers:write
+BRIDGE_QUOTES_KEY = config("BRIDGE_QUOTES_KEY")      # quotes:read, quotes:write
+BRIDGE_RAMPS_KEY =  config("BRIDGE_RAMPS_KEY")     # payments:*, onramp:*, offramp:*, banks:read, methods:read

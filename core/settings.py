@@ -157,7 +157,7 @@ STATIC_URL = '/static/'
 
 ERROR_LOGS_PATH = config('ERROR_LOGS_PATH')
 
-if DEBUG:
+if DEBUG or TEST:
     STATICFILES_DIRS = [
         os.path.join(BASE_DIR, 'static'),
     ]
